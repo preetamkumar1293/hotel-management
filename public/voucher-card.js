@@ -88,7 +88,7 @@ async function renderVoucherCard(canvas, v, { stamp = '' } = {}) {
   // right column
   const cx = 1210;
   const tg = c.createLinearGradient(0, 100, 0, 170); tg.addColorStop(0, '#5B1A78'); tg.addColorStop(1, '#3B0D4E');
-  vcText(c, 'PAPPPY STAYS', cx, 168, '800 98px "Papppy Serif"', tg, { ls: 5, shadow: { color: 'rgba(255,255,255,.9)', dx: 2, dy: 3 } });
+  vcText(c, 'PAPPPY RESIDENCY', cx, 168, '800 80px "Papppy Serif"', tg, { ls: 5, shadow: { color: 'rgba(255,255,255,.9)', dx: 2, dy: 3 } });
   const tag = [['The Convenience of an ', '#3B1A55'], ['Airbnb,', VC.red], [' The Standard of a ', '#3B1A55'], ['Hotel.', VC.red]]; const tf = 'italic 600 31px "Papppy Serif"';
   const tw = tag.reduce((s, [t]) => s + vcWidth(c, t, tf), 0); let tx = cx - tw / 2;
   for (const [t, col] of tag) { vcText(c, t, tx, 212, tf, col, { align: 'left' }); tx += vcWidth(c, t, tf); }
@@ -106,9 +106,7 @@ async function renderVoucherCard(canvas, v, { stamp = '' } = {}) {
   c.save(); vcRR(c, cx - cw / 2, 600, cw, 66, 33); const cg = c.createLinearGradient(0, 600, 0, 666); cg.addColorStop(0, '#FFE9A0'); cg.addColorStop(.5, '#F3C54B'); cg.addColorStop(1, '#D9A21E'); c.fillStyle = cg; c.fill(); c.strokeStyle = '#8E1B5A'; c.lineWidth = 3; c.stroke(); c.restore();
   vcText(c, cap, cx, 646, cf, '#3B0D4E');
   // guest / validity pills
-  const guest = (v.guest_name || '').trim() || 'Our Valued Guest';
-  vcPill(c, cx - 505, 692, 490, 94, 'Gifted to', guest.length > 22 ? guest.slice(0, 21) + '…' : guest);
-  vcPill(c, cx + 15, 692, 490, 94, 'Valid till', vcDate(v.expires_at));
+  vcPill(c, cx - 245, 692, 490, 94, 'Valid till', vcDate(v.expires_at));
   // footer
   vcText(c, v.property ? `Valid at ${v.property}` : 'Valid at all Papppy Stays properties', W / 2, 824, 'italic 600 26px "Papppy Serif"', VC.maroon);
   vcText(c, 'One-time use  ·  Applies to the room tariff  ·  Cannot be combined with other offers  ·  Not exchangeable for cash', W / 2, 852, 'italic 400 21px "Papppy Serif"', '#5B3A6B');
