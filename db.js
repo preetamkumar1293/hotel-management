@@ -105,6 +105,17 @@ CREATE TABLE IF NOT EXISTS push_subs (
 );
 CREATE TABLE IF NOT EXISTS reminders_sent (key TEXT PRIMARY KEY, sent_at TEXT DEFAULT (datetime('now')));
 `);
+db.exec(`
+CREATE TABLE IF NOT EXISTS vouchers (
+  id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, guest_name TEXT, guest_phone TEXT,
+  percent REAL NOT NULL DEFAULT 15, max_discount REAL NOT NULL DEFAULT 4000,
+  property_id INTEGER, issued_by INTEGER, issued_at TEXT DEFAULT (datetime('now')), expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active', note TEXT,
+  redeemed_at TEXT, redeemed_by INTEGER, redeemed_property_id INTEGER, bill_amount REAL, discount_given REAL, booking_ref TEXT,
+  void_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_voucher_status ON vouchers(status);
+`);
 const firstProp = db.prepare('SELECT MIN(id) id FROM properties').get().id;
 db.exec(`UPDATE expenses SET property_id=(SELECT l.property_id FROM locations l WHERE l.id=expenses.location_id) WHERE property_id IS NULL AND location_id IS NOT NULL`);
 for (const t of ['locations', 'expenses', 'purchase_orders']) db.prepare(`UPDATE ${t} SET property_id=? WHERE property_id IS NULL`).run(firstProp);

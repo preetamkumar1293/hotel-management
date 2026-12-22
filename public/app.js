@@ -81,6 +81,7 @@ const ICON = {
   gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4',
   bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0', plus: 'M12 5v14M5 12h14', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5', menu: 'M4 6h16M4 12h16M4 18h16',
   alert: 'M12 9v4M12 17h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', tool: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z',
+  gift: 'M20 12v9H4v-9M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z',
   wallet: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l2-3h12v3M16 13h.01', clock: 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', users: 'M16 11a3 3 0 1 0 0-6M3 20a6 6 0 0 1 12 0M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM17 14a6 6 0 0 1 4 6'
 };
 const ic = (n, s = 18) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${ICON[n]}"/></svg>`;
@@ -88,12 +89,12 @@ const MENU = [
   ['home', 'Dashboard', 'home'],
   ['_', 'Inventory'], ['stock', 'Stock items', 'box'], ['assets', 'Assets', 'tag'], ['restock', 'Restock list', 'list'], ['po', 'Purchasing', 'cart'],
   ['_', 'Operations'], ['rooms', 'Rooms', 'bed'], ['audit', 'Room audit', 'check'], ['scan', 'Scan', 'scan'], ['labels', 'Barcode labels', 'barcode'],
-  ['_', 'Finance'], ['expenses', 'Expenses', 'receipt'],
+  ['_', 'Finance'], ['expenses', 'Expenses', 'receipt'], ['vouchers', 'Gift vouchers', 'gift', ['manager', 'accounts']],
   ['_', 'Insights'], ['reports', 'Reports', 'chart'], ['admin', 'Settings', 'gear', 'manager']
 ];
 const MOBILE = [['home', 'Home', 'home'], ['scan', 'Scan', 'scan'], ['rooms', 'Rooms', 'bed'], ['stock', 'Stock', 'box'], ['expenses', 'Expenses', 'receipt'], ['more', 'More', 'menu']];
-const ALIAS = { room: 'rooms', item: 'stock', asset: 'assets' };
-const SIDE_EXTRA = [['audit', 'Room audit'], ['restock', 'Restock list'], ['po', 'Purchasing'], ['labels', 'Barcode labels'], ['reports', 'Reports'], ['admin', 'Settings']];
+const ALIAS = { room: 'rooms', item: 'stock', asset: 'assets', voucher: 'vouchers' };
+const SIDE_EXTRA = [['vouchers', 'Gift vouchers'], ['audit', 'Room audit'], ['restock', 'Restock list'], ['po', 'Purchasing'], ['labels', 'Barcode labels'], ['reports', 'Reports'], ['admin', 'Settings']];
 const initials = n => String(n || '?').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 
 function closePop() { const p = $('#pop'); if (p) p.remove(); }
@@ -134,7 +135,7 @@ async function doLogout() { await post('/api/logout'); me = null; renderLogin();
 
 function renderShell() {
   $('#app').innerHTML = `<div class="shell"><nav class="side"><div class="logo"><img src="/logo.png" alt="Papppy Stays"></div>
-    ${MENU.filter(m => !m[3] || can(m[3])).map(m => m[0] === '_' ? `<div class="grp">${m[1]}</div>` : `<a href="#/${m[0]}" data-nav="${m[0]}">${ic(m[2])}<span>${m[1]}</span></a>`).join('')}
+    ${MENU.filter(m => !m[3] || can(...[].concat(m[3]))).map(m => m[0] === '_' ? `<div class="grp">${m[1]}</div>` : `<a href="#/${m[0]}" data-nav="${m[0]}">${ic(m[2])}<span>${m[1]}</span></a>`).join('')}
     <div class="sp"></div><div class="who">${esc(me.name)} · ${esc(me.role)}</div></nav>
     <div class="content"><header class="topbar"><div class="brand-m"><img src="/favicon.png" alt="Papppy Stays"></div>
       ${(me.properties || []).length ? `<button class="propsw" id="psw" title="Switch property">${ic('bed', 15)}<span>${esc(propName())}</span>${me.properties.length > 1 ? '<b>▾</b>' : ''}</button>` : ''}
@@ -594,7 +595,7 @@ routes.reports = async (v, tab = 'low') => {
 
 // ====== MORE (mobile menu) ======
 routes.more = async v => {
-  v.innerHTML = head('More') + `<div class="grid g2">${SIDE_EXTRA.filter(n => n[0] !== 'admin' || can()).map(n => `<a class="stat" href="#/${n[0]}"><div class="bold">${n[1]}</div></a>`).join('')}</div>
+  v.innerHTML = head('More') + `<div class="grid g2">${SIDE_EXTRA.filter(n => (n[0] !== 'admin' || can()) && (n[0] !== 'vouchers' || can('manager', 'accounts'))).map(n => `<a class="stat" href="#/${n[0]}"><div class="bold">${n[1]}</div></a>`).join('')}</div>
   <div class="row" style="margin-top:14px"><button class="btn sec" id="pw">Change my password</button><button class="btn sec" id="lo">Sign out</button></div><p class="mute small">Signed in as ${esc(me.name)} (${esc(me.role)})</p>`;
   $('#lo').onclick = async () => { await post('/api/logout'); me = null; renderLogin(); };
   $('#pw').onclick = changePw;

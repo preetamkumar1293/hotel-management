@@ -924,17 +924,100 @@ app.post('/api/push/test', wrap(async (req, res) => {
   res.json({ sent: r.filter(Boolean).length });
 }));
 
+
+// ---------- gift vouchers ----------
+const VCHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';      // no 0/O/1/I/L, so codes survive being read out over a call
+const vpart = n => Array.from({ length: n }, () => VCHARS[crypto.randomInt(VCHARS.length)]).join('');
+const newVoucherCode = () => { for (let i = 0; i < 20; i++) { const c = `PPY-${vpart(4)}-${vpart(4)}`; if (!db.prepare('SELECT 1 FROM vouchers WHERE code=?').get(c)) return c; } throw bad('Could not make a unique code, try again', 500); };
+const normVoucher = raw => { const t = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return /^PPY[A-Z0-9]{8}$/.test(t) ? `PPY-${t.slice(3, 7)}-${t.slice(7)}` : String(raw || '').trim().toUpperCase(); };
+const discountFor = (v, bill) => Math.min(Math.round(bill * v.percent) / 100, v.max_discount);
+const vState = v => v.status === 'active' && v.expires_at < today() ? 'expired' : v.status;
+const vSelect = `SELECT v.*,(SELECT name FROM properties WHERE id=v.property_id) AS property,(SELECT name FROM users WHERE id=v.issued_by) AS issued_name,(SELECT name FROM users WHERE id=v.redeemed_by) AS redeemed_name,(SELECT name FROM properties WHERE id=v.redeemed_property_id) AS redeemed_property FROM vouchers v`;
+const vOut = v => ({ ...v, state: vState(v) });
+const vAccess = (req, v) => { if (v.property_id && !canProp(req, v.property_id)) throw bad('This voucher belongs to a property you cannot access', 403); };
+const vScope = req => `(v.property_id IS NULL OR v.property_id IN (${PL(req)}))`;
+
+app.get('/api/vouchers', need('manager', 'accounts'), wrap((req, res) => {
+  const q = String(req.query.q || '').trim(); const st = String(req.query.status || '');
+  let w = ` WHERE ${vScope(req)}`; const p = [];
+  if (q) { w += ' AND (v.code LIKE ? OR v.guest_name LIKE ? OR v.guest_phone LIKE ?)'; p.push(`%${normVoucher(q).replace(/^PPY-$/, '')}%`, `%${q}%`, `%${q}%`); }
+  if (st === 'active') w += " AND v.status='active' AND v.expires_at>=date('now','localtime')";
+  else if (st === 'expired') w += " AND v.status='active' AND v.expires_at<date('now','localtime')";
+  else if (['redeemed', 'void'].includes(st)) { w += ' AND v.status=?'; p.push(st); }
+  const rows = db.prepare(`${vSelect}${w} ORDER BY v.id DESC LIMIT 300`).all(...p).map(vOut);
+  const sum = db.prepare(`SELECT COUNT(*) n,COALESCE(SUM(discount_given),0) d FROM vouchers v WHERE v.status='redeemed' AND ${vScope(req)}`).get();
+  res.json({ rows, redeemed_count: sum.n, discount_total: sum.d });
+}));
+app.post('/api/vouchers', need('manager'), wrap((req, res) => {
+  const b = req.body || {};
+  const count = Math.min(50, Math.max(1, parseInt(b.count) || 1));
+  const percent = b.percent === undefined || b.percent === '' ? 15 : num(b.percent, 'Discount %'); if (percent <= 0 || percent > 100) throw bad('Discount % must be between 1 and 100');
+  const maxd = b.max_discount === undefined || b.max_discount === '' ? 4000 : posNum(b.max_discount, 'Maximum discount');
+  const days = parseInt(b.valid_days) || 90; if (days < 1 || days > 3650) throw bad('Validity must be 1 to 3650 days');
+  const exp = isDate(b.expires_at) ? b.expires_at : ymd(new Date(Date.now() + days * 864e5));
+  if (exp < today()) throw bad('Expiry date is in the past');
+  const prop = b.property_id ? needProp(req, b.property_id) : null;
+  if (!prop && req.user.role !== 'admin' && req.allowed.length < db.prepare('SELECT COUNT(*) c FROM properties WHERE active=1').get().c) throw bad('Choose a property for this voucher');
+  const ids = tx(() => Array.from({ length: count }, () => db.prepare('INSERT INTO vouchers(code,guest_name,guest_phone,percent,max_discount,property_id,issued_by,expires_at,note) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(newVoucherCode(), (b.guest_name || '').trim() || null, (b.guest_phone || '').trim() || null, percent, maxd, prop, req.user.id, exp, (b.note || '').trim() || null).lastInsertRowid));
+  res.json({ ids });
+}));
+// look a code up and say whether it can be used here; with ?amount= also work out the discount
+app.get('/api/vouchers/check', need('manager', 'accounts'), wrap((req, res) => {
+  const code = normVoucher(req.query.code); if (!code) throw bad('Enter a voucher code');
+  const v = db.prepare(`${vSelect} WHERE v.code=?`).get(code);
+  if (!v) return res.status(404).json({ error: 'No voucher with that code' });
+  vAccess(req, v);
+  const o = vOut(v); const amt = Number(req.query.amount);
+  const wrongProp = req.pid && v.property_id && v.property_id !== req.pid;
+  o.usable = o.state === 'active' && !wrongProp;
+  o.reason = o.state === 'redeemed' ? `Already used on ${String(v.redeemed_at).slice(0, 10)}` : o.state === 'void' ? 'This voucher was cancelled' : o.state === 'expired' ? `Expired on ${v.expires_at}` : wrongProp ? `Only valid at ${v.property}` : '';
+  if (amt > 0) o.discount = discountFor(v, amt);
+  res.json(o);
+}));
+app.post('/api/vouchers/redeem', need('manager', 'accounts'), wrap((req, res) => {
+  const b = req.body || {}; const code = normVoucher(b.code);
+  const bill = posNum(b.bill_amount, 'Bill amount');
+  const v = db.prepare('SELECT * FROM vouchers WHERE code=?').get(code); if (!v) throw bad('No voucher with that code', 404);
+  vAccess(req, v);
+  const prop = v.property_id || pickProp(req, b.property_id);
+  if (v.property_id && req.pid && v.property_id !== req.pid) throw bad('This voucher is not valid at the selected property');
+  const st = vState(v);
+  if (st === 'redeemed') throw bad(`This voucher was already used on ${String(v.redeemed_at).slice(0, 10)}`);
+  if (st === 'void') throw bad('This voucher was cancelled');
+  if (st === 'expired') throw bad(`This voucher expired on ${v.expires_at}`);
+  const disc = discountFor(v, bill);
+  const r = db.prepare("UPDATE vouchers SET status='redeemed',redeemed_at=datetime('now','localtime'),redeemed_by=?,redeemed_property_id=?,bill_amount=?,discount_given=?,booking_ref=? WHERE id=? AND status='active'")
+    .run(req.user.id, prop, bill, disc, (b.booking_ref || '').trim() || null, v.id);
+  if (r.changes !== 1) throw bad('This voucher was just used by someone else');
+  res.json({ ok: true, discount: disc, payable: Math.round((bill - disc) * 100) / 100 });
+}));
+app.post('/api/vouchers/:id/void', need('manager'), wrap((req, res) => {
+  const v = db.prepare('SELECT * FROM vouchers WHERE id=?').get(req.params.id); if (!v) throw bad('Not found', 404); vAccess(req, v);
+  if (v.status !== 'active') throw bad('Only an unused voucher can be cancelled');
+  db.prepare("UPDATE vouchers SET status='void',void_reason=? WHERE id=?").run((req.body?.reason || '').trim() || null, v.id); res.json({ ok: true });
+}));
+app.get('/api/vouchers/:id', need('manager', 'accounts'), wrap((req, res) => {
+  const v = db.prepare(`${vSelect} WHERE v.id=?`).get(req.params.id); if (!v) throw bad('Not found', 404); vAccess(req, v); res.json(vOut(v));
+}));
+
 // ---------- barcode / lookup ----------
 app.get('/api/barcode', wrap((req, res) => {
   const t = String(req.query.text || '').slice(0, 60); if (!t || !/^[\x20-\x7e]+$/.test(t)) throw bad('Invalid barcode text');
   res.type('image/svg+xml').send(bwipjs.toSVG({ bcid: 'code128', text: t, height: 14, scale: 2, includetext: false, paddingwidth: 6, paddingheight: 2 }));
 }));
+app.get('/api/barcode.png', (req, res) => {
+  const t = String(req.query.text || '').slice(0, 60); if (!t || !/^[\x20-\x7e]+$/.test(t)) return fail(res, 400, 'Invalid barcode text');
+  bwipjs.toBuffer({ bcid: 'code128', text: t, scale: 4, height: 14, includetext: false, paddingwidth: 0, paddingheight: 0, backgroundcolor: 'FFFFFF' })
+    .then(png => res.type('image/png').send(png)).catch(e => fail(res, 500, e.message));
+});
 app.get('/api/resolve', wrap((req, res) => {
   const code = String(req.query.code || '').trim(); if (!code) throw bad('code required');
   const a = db.prepare('SELECT a.id,l.property_id FROM assets a LEFT JOIN locations l ON l.id=a.location_id WHERE a.tag=?').get(code);
   if (a) { if (a.property_id && !canProp(req, a.property_id)) throw bad('That asset belongs to a property you cannot access', 403); return res.json({ type: 'asset', id: a.id, property_id: a.property_id }); }
   const l = db.prepare('SELECT id,property_id FROM locations WHERE code=?').get(code);
   if (l) { if (!canProp(req, l.property_id)) throw bad('That location belongs to a property you cannot access', 403); return res.json({ type: 'location', id: l.id, property_id: l.property_id }); }
+  if (/^PPY-/i.test(code) || /^PPY[A-Z0-9]{8}$/i.test(code)) { const v = db.prepare('SELECT id FROM vouchers WHERE code=?').get(normVoucher(code)); if (v) return res.json({ type: 'voucher', id: v.id, code: normVoucher(code) }); }
   const i = db.prepare('SELECT id FROM items WHERE barcode=? OR sku=?').get(code, code);
   if (i) return res.json({ type: 'item', id: i.id });
   res.status(404).json({ error: `Nothing found for code "${code}"` });
