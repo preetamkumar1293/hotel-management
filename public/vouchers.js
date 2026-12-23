@@ -4,7 +4,7 @@ const vDisc = (v, bill) => Math.min(Math.round(bill * v.percent) / 100, v.max_di
 
 routes.vouchers = async v => {
   if (!can('manager', 'accounts')) throw new Error('Managers and accounts only');
-  v.innerHTML = head('Gift vouchers', can('manager') ? '<button class="btn" id="vnew">+ New voucher</button> ' : '') + '<a class="btn sec" href="/api/vouchers/batch?format=csv" download>⬇ Export all (CSV)</a>' + `
+  v.innerHTML = head('Gift vouchers', can('manager') ? '<button class="btn" id="vnew">+ New voucher</button> ' : '') + (can('manager') ? '<button class="btn sec" id="vimp">⬆ Import codes</button> ' : '') + '<a class="btn sec" href="/api/vouchers/batch?format=csv" download>⬇ Export all (CSV)</a>' + `
     <div class="card"><h2 style="margin-top:0">Check or redeem a voucher</h2>
       <form id="vlook" class="row"><input id="vcode" placeholder="Type or scan the voucher code, e.g. PPY-AK4J-NV75" autocomplete="off" style="flex:1;text-transform:uppercase"><button class="btn">Look up</button><a class="btn sec" href="#/scan">📷 Scan</a></form>
     </div>
@@ -24,6 +24,7 @@ routes.vouchers = async v => {
   };
   let t; $('#vq').oninput = () => { clearTimeout(t); t = setTimeout(() => guard(load), 250); }; $('#vst').onchange = () => guard(load);
   if ($('#vnew')) $('#vnew').onclick = newVoucher;
+  if ($('#vimp')) $('#vimp').onclick = importVouchers;
   await load();
 };
 
@@ -115,4 +116,19 @@ function bulkDone(from, to) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(makeZip(files)); a.download = `Papppy-vouchers-${rows.length}.zip`; a.click();
     $('#vprog').textContent = 'Done. The ZIP has been downloaded.'; b.disabled = false; route();
   });
+}
+
+
+// ---- import a CSV of ready-made codes (columns: Code, Valid till, optional Discount %, Max discount) ----
+function importVouchers() {
+  modal('Import voucher codes', `<p class="mute">Choose the CSV file with the codes. Codes already in the app are skipped, so it is safe to import twice.</p>
+    <label class="field"><span>CSV file</span><input type="file" id="vfile" accept=".csv,.txt,text/csv"></label>
+    ${fields([{ n: 'property_id', label: 'Valid at', type: 'select', blank: 'All properties', opts: me.properties.map(p => [p.id, p.name]) }, { n: 'note', label: 'Internal note (optional)' }])}`,
+    { submitLabel: 'Import', onSubmit: async (f, d) => {
+      const file = $('#vfile').files[0]; if (!file) throw new Error('Choose the CSV file first');
+      const lines = (await file.text()).replace(/^\ufeff/, '').split(/\r?\n/).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, ''))).filter(l => l.some(Boolean));
+      const hd = lines[0].map(h => h.toLowerCase()), ix = re => hd.findIndex(h => re.test(h)), iC = Math.max(ix(/code/), 0), iD = ix(/valid till|expir/), iP = ix(/percent|%/), iM = ix(/max/);
+      const rows = lines.slice(/ppy/i.test(lines[0][iC] || '') ? 0 : 1).map(l => ({ code: l[iC], expires_at: iD >= 0 ? l[iD] : '', percent: iP >= 0 ? l[iP] : '', max_discount: iM >= 0 ? l[iM] : '' }));
+      const r = await post('/api/vouchers/import', { rows, property_id: d.property_id, note: d.note }); closeModal(); toast(`${r.added} vouchers added${r.skipped ? ', ' + r.skipped + ' skipped' : ''}`); route();
+    } });
 }

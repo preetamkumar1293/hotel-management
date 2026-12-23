@@ -962,6 +962,22 @@ app.post('/api/vouchers', need('manager'), wrap((req, res) => {
     .run(newVoucherCode(), (b.guest_name || '').trim() || null, (b.guest_phone || '').trim() || null, percent, maxd, prop, req.user.id, exp, (b.note || '').trim() || null).lastInsertRowid));
   res.json({ ids });
 }));
+// import ready-made codes (e.g. a printed batch made elsewhere); existing codes are skipped, so re-importing is safe
+app.post('/api/vouchers/import', need('manager'), wrap((req, res) => {
+  const items = Array.isArray(req.body && req.body.rows) ? req.body.rows : []; if (!items.length) throw bad('No codes found in the file');
+  if (items.length > 2000) throw bad('Import at most 2000 codes at a time');
+  const prop = req.body.property_id ? needProp(req, req.body.property_id) : null;
+  if (!prop && req.user.role !== 'admin' && req.allowed.length < db.prepare('SELECT COUNT(*) c FROM properties WHERE active=1').get().c) throw bad('Choose a property for these vouchers');
+  const note = String(req.body.note || '').trim() || null; const seen = new Set(); let added = 0, skipped = 0;
+  const ins = db.prepare('INSERT OR IGNORE INTO vouchers(code,percent,max_discount,property_id,issued_by,expires_at,note) VALUES (?,?,?,?,?,?,?)');
+  tx(() => { for (const r of items) {
+    const code = normVoucher(r.code); if (!/^PPY-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) || seen.has(code)) { skipped++; continue; } seen.add(code);
+    const pc = r.percent === undefined || r.percent === '' ? 15 : Number(r.percent), mx = r.max_discount === undefined || r.max_discount === '' ? 4000 : Number(r.max_discount);
+    if (!(pc > 0 && pc <= 100) || !(mx > 0) || !isDate(r.expires_at) || r.expires_at < today()) { skipped++; continue; }
+    if (ins.run(code, pc, mx, prop, req.user.id, r.expires_at, note).changes) added++; else skipped++;
+  } });
+  res.json({ added, skipped });
+}));
 // a run of vouchers (ids from..to) as JSON, or as a CSV file with ?format=csv; with no range, everything visible
 app.get('/api/vouchers/batch', need('manager', 'accounts'), wrap((req, res) => {
   const from = parseInt(req.query.from) || 0, to = parseInt(req.query.to) || 2e9;
