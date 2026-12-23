@@ -950,7 +950,7 @@ app.get('/api/vouchers', need('manager', 'accounts'), wrap((req, res) => {
 }));
 app.post('/api/vouchers', need('manager'), wrap((req, res) => {
   const b = req.body || {};
-  const count = Math.min(50, Math.max(1, parseInt(b.count) || 1));
+  const count = Math.min(500, Math.max(1, parseInt(b.count) || 1));
   const percent = b.percent === undefined || b.percent === '' ? 15 : num(b.percent, 'Discount %'); if (percent <= 0 || percent > 100) throw bad('Discount % must be between 1 and 100');
   const maxd = b.max_discount === undefined || b.max_discount === '' ? 4000 : posNum(b.max_discount, 'Maximum discount');
   const days = parseInt(b.valid_days) || 90; if (days < 1 || days > 3650) throw bad('Validity must be 1 to 3650 days');
@@ -961,6 +961,17 @@ app.post('/api/vouchers', need('manager'), wrap((req, res) => {
   const ids = tx(() => Array.from({ length: count }, () => db.prepare('INSERT INTO vouchers(code,guest_name,guest_phone,percent,max_discount,property_id,issued_by,expires_at,note) VALUES (?,?,?,?,?,?,?,?,?)')
     .run(newVoucherCode(), (b.guest_name || '').trim() || null, (b.guest_phone || '').trim() || null, percent, maxd, prop, req.user.id, exp, (b.note || '').trim() || null).lastInsertRowid));
   res.json({ ids });
+}));
+// a run of vouchers (ids from..to) as JSON, or as a CSV file with ?format=csv; with no range, everything visible
+app.get('/api/vouchers/batch', need('manager', 'accounts'), wrap((req, res) => {
+  const from = parseInt(req.query.from) || 0, to = parseInt(req.query.to) || 2e9;
+  const rows = db.prepare(`${vSelect} WHERE v.id BETWEEN ? AND ? AND ${vScope(req)} ORDER BY v.id LIMIT 2000`).all(from, to).map(vOut);
+  if (req.query.format !== 'csv') return res.json({ rows });
+  const q = x => { x = x == null ? '' : String(x); if (/^[=+\-@]/.test(x)) x = "'" + x; return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+  const head = ['Code', 'Status', 'Discount %', 'Max discount (INR)', 'Valid till', 'Valid at', 'Guest', 'Phone', 'Used on', 'Bill amount', 'Discount given', 'Booking ref', 'Note'];
+  const lines = [head.join(',')].concat(rows.map(r => [r.code, r.state === 'void' ? 'cancelled' : r.state, r.percent, r.max_discount, r.expires_at, r.property || 'All properties', r.guest_name, r.guest_phone, r.redeemed_at, r.bill_amount, r.discount_given, r.booking_ref, r.note].map(q).join(',')));
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="papppy-vouchers-${today()}.csv"` });
+  res.send('\ufeff' + lines.join('\r\n') + '\r\n');
 }));
 // look a code up and say whether it can be used here; with ?amount= also work out the discount
 app.get('/api/vouchers/check', need('manager', 'accounts'), wrap((req, res) => {

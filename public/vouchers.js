@@ -4,7 +4,7 @@ const vDisc = (v, bill) => Math.min(Math.round(bill * v.percent) / 100, v.max_di
 
 routes.vouchers = async v => {
   if (!can('manager', 'accounts')) throw new Error('Managers and accounts only');
-  v.innerHTML = head('Gift vouchers', can('manager') ? '<button class="btn" id="vnew">+ New voucher</button>' : '') + `
+  v.innerHTML = head('Gift vouchers', can('manager') ? '<button class="btn" id="vnew">+ New voucher</button> ' : '') + '<a class="btn sec" href="/api/vouchers/batch?format=csv" download>⬇ Export all (CSV)</a>' + `
     <div class="card"><h2 style="margin-top:0">Check or redeem a voucher</h2>
       <form id="vlook" class="row"><input id="vcode" placeholder="Type or scan the voucher code, e.g. PPY-AK4J-NV75" autocomplete="off" style="flex:1;text-transform:uppercase"><button class="btn">Look up</button><a class="btn sec" href="#/scan">📷 Scan</a></form>
     </div>
@@ -30,12 +30,12 @@ routes.vouchers = async v => {
 function newVoucher() {
   modal('New gift voucher', fields([
     { n: 'guest_name', label: 'Guest name (printed on the card, optional)' }, { n: 'guest_phone', label: 'Guest phone (optional)', type: 'tel' },
-    { n: 'count', label: 'How many vouchers (1–50)', type: 'number', min: 1, value: 1 },
+    { n: 'count', label: 'How many vouchers (1–500)', type: 'number', min: 1, value: 1 },
     { n: 'percent', label: 'Discount %', type: 'number', step: 'any', value: 15 }, { n: 'max_discount', label: 'Maximum discount (₹)', type: 'number', step: 'any', value: 4000 },
     { n: 'valid_days', label: 'Valid for (days from today)', type: 'number', min: 1, value: 90 },
     { n: 'property_id', label: 'Valid at', type: 'select', blank: 'All properties', opts: me.properties.map(p => [p.id, p.name]) },
     { n: 'note', label: 'Internal note (not printed)', type: 'textarea' }]),
-    { submitLabel: 'Create', onSubmit: async (f, d) => { const r = await post('/api/vouchers', d); closeModal(); toast(r.ids.length > 1 ? r.ids.length + ' vouchers created' : 'Voucher created'); go(r.ids.length === 1 ? '#/voucher/' + r.ids[0] : '#/vouchers'); route(); } });
+    { submitLabel: 'Create', onSubmit: async (f, d) => { const r = await post('/api/vouchers', d); closeModal(); if (r.ids.length === 1) { go('#/voucher/' + r.ids[0]); route(); } else bulkDone(r.ids[0], r.ids[r.ids.length - 1]); } });
 }
 
 routes.voucher = async (v, id) => {
@@ -79,3 +79,40 @@ routes.voucher = async (v, id) => {
   }
   if ($('#vvoid')) $('#vvoid').onclick = () => modal('Cancel voucher', fields([{ n: 'reason', label: 'Reason (optional)' }]) + '<p class="small mute">A cancelled voucher can no longer be used.</p>', { submitLabel: 'Cancel voucher', onSubmit: async (f, d) => { await post(`/api/vouchers/${x.id}/void`, d); closeModal(); route(); } });
 };
+
+
+// ---- bulk: CSV + one image per voucher in a single ZIP (built here in the browser, nothing is uploaded) ----
+const crcT = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = crcT[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function makeZip(files) {           // files: [{name, data: Uint8Array}], stored without compression (PNG is already compressed)
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, crc, true); h.setUint32(18, f.data.length, true); h.setUint32(22, f.data.length, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, f.data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint32(16, crc, true); c.setUint32(20, f.data.length, true); c.setUint32(24, f.data.length, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    cen.push(new Uint8Array(c.buffer), nm); off += 30 + nm.length + f.data.length;
+  }
+  const cl = cen.reduce((a, b) => a + b.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cl, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, new Uint8Array(e.buffer)], { type: 'application/zip' });
+}
+function bulkDone(from, to) {
+  const n = to - from + 1;
+  modal(`${n} vouchers created`, `<p>Every code is saved in the app and can be redeemed exactly once.</p>
+    <div class="row" style="flex-wrap:wrap;gap:8px"><a class="btn" href="/api/vouchers/batch?format=csv&from=${from}&to=${to}" download>⬇ Codes list (CSV)</a><button type="button" class="btn" id="vzip">⬇ All cards (ZIP of JPG images)</button></div>
+    <div class="small mute" id="vprog" style="margin-top:10px">The ZIP takes about a minute for 200 cards. Keep this window open while it builds.</div>`, { hideSubmit: true });
+  $('#vzip').onclick = () => guard(async () => {
+    const b = $('#vzip'); b.disabled = true;
+    const { rows } = await get(`/api/vouchers/batch?from=${from}&to=${to}`); const cv = document.createElement('canvas'), files = [];
+    for (const [i, x] of rows.entries()) {
+      $('#vprog').textContent = `Drawing card ${i + 1} of ${rows.length}…`;
+      await renderVoucherCard(cv, x, {});
+      const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.92));
+      files.push({ name: `Voucher-${x.code}.jpg`, data: new Uint8Array(await blob.arrayBuffer()) });
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(makeZip(files)); a.download = `Papppy-vouchers-${rows.length}.zip`; a.click();
+    $('#vprog').textContent = 'Done. The ZIP has been downloaded.'; b.disabled = false; route();
+  });
+}
